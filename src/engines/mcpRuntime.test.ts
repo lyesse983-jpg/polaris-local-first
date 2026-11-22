@@ -12,6 +12,7 @@ vi.mock('@capacitor/core', () => ({
 
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { clearMcpToolCatalogCacheForTests, invokeMcpTool, resolveMcpToolCatalog } from './mcpRuntime';
+import { writeMcpOAuthToken, deleteMcpOAuthToken } from './mcp-auth/secureStore';
 import type { McpServerConfig } from '../types/domain';
 
 function createServer(overrides: Partial<McpServerConfig> = {}): McpServerConfig {
@@ -55,6 +56,83 @@ describe('mcpRuntime', () => {
     vi.mocked(CapacitorHttp.request).mockReset();
     clearMcpToolCatalogCacheForTests();
     vi.unstubAllGlobals();
+  });
+
+  function catalogFetch(onList?: () => Promise<void>) {
+    return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (body?.method === 'initialize') return createJsonResponse({ jsonrpc: '2.0', id: body.id,
+        result: { protocolVersion: '2025-03-26', capabilities: { tools: {} } } }, { headers: { 'Mcp-Session-Id': 'catalog-test' } });
+      if (body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (body?.method === 'tools/list') {
+        await onList?.();
+        return createJsonResponse({jsonrpc: '2.0', id: body.id, result: { tools: [{name: 'read_notes', description: 'Read notes'}] }});
+      }
+      if (init?.method === 'DELETE') return new Response(null, {status: 204});
+      throw new Error('Unexpected request');
+    });
+  }
+
+  it('opens authorization on an OB-style 401 and uses the saved token to list tools', async () => {
+    const server = createServer();
+    const authorized = catalogFetch();
+    const resourceMetadataUrl = 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp';
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer synthetic') {
+        return createJsonResponse({ error: 'Unauthorized', resource_metadata: resourceMetadataUrl }, {status: 401});
+      }
+      return authorized(input, init);
+    };
+    const args = {servers: [server], fetchImpl, retryDelaysMs: []};
+    expect((await resolveMcpToolCatalog(args)).authorizationRequests?.[0].challenge.resourceMetadataUrl).toBe(resourceMetadataUrl);
+    await writeMcpOAuthToken(server.id, {accessToken: 'synthetic', tokenType: 'Bearer', resource: server.url,
+      authorizationServer: 'https://auth.example', tokenEndpoint: 'https://auth.example/token', clientId: 'sample'});
+    try {
+      expect((await resolveMcpToolCatalog(args)).tools.map(tool => tool.toolName)).toEqual(['read_notes']);
+    } finally {
+      await deleteMcpOAuthToken(server.id);
+    }
+    expect((await resolveMcpToolCatalog(args)).tools).toEqual([]);
+    expect((await resolveMcpToolCatalog({...args, maxCacheAgeMs: 60000})).tools).toEqual([]);
+  });
+
+  it('reuses a recent catalog but honors expiry, explicit refresh, credentials and tool visibility changes', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const fetchImpl = catalogFetch();
+    let lists = 0;
+    const listCount = () => fetchImpl.mock.calls.filter(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'tools/list').length;
+    let server = createServer();
+    const args = () => ({ servers: [server], fetchImpl: fetchImpl as typeof fetch, retryDelaysMs: [], maxCacheAgeMs: 60_000 });
+    try {
+      expect((await resolveMcpToolCatalog(args())).tools).toHaveLength(1);
+      lists = listCount();
+      expect((await resolveMcpToolCatalog(args())).tools).toHaveLength(1);
+      expect(listCount()).toBe(lists);
+      clock.mockReturnValue(61_000);
+      await resolveMcpToolCatalog(args()); expect(listCount()).toBe(++lists);
+      await resolveMcpToolCatalog({ ...args(), maxCacheAgeMs: 0 }); expect(listCount()).toBe(++lists);
+      server = { ...server, headers: [{ id: 'test-header', key: 'Authorization', value: 'synthetic-only' }] };
+      await resolveMcpToolCatalog(args()); expect(listCount()).toBe(++lists);
+      server = { ...server, tools: [{name: 'read_notes', description: '', inputSchema: {}, enabled: false}] };
+      expect((await resolveMcpToolCatalog(args())).tools).toEqual([]); expect(listCount()).toBe(++lists);
+      expect((await resolveMcpToolCatalog({ ...args(), includeDisabledTools: true })).tools[0].enabled).toBe(false);
+      expect(listCount()).toBe(lists);
+      expect((await resolveMcpToolCatalog({ ...args(), servers: [{ ...server, isActive: false }] })).tools).toEqual([]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('shares one in-flight discovery between heartbeat and chat catalog callers', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetchImpl = catalogFetch(() => gate);
+    const args = { servers: [createServer()], fetchImpl: fetchImpl as typeof fetch, retryDelaysMs: [] };
+    const first = resolveMcpToolCatalog({ ...args, includeDisabledTools: true });
+    const second = resolveMcpToolCatalog({ ...args, maxCacheAgeMs: 60_000 });
+    await vi.waitFor(() => expect(fetchImpl.mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'tools/list')).toBe(true));
+    release();
+    const results = await Promise.all([first, second]);
+    expect(results[0].tools).toEqual(results[1].tools);
+    expect(fetchImpl.mock.calls.filter(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'initialize')).toHaveLength(1);
   });
 
   it('lists streamable-http MCP tools into Polaris tool definitions', async () => {

@@ -36,6 +36,7 @@ type MessageTimelineProps = {
 type TimelineViewport = {
   scrollTop: number;
   viewportHeight: number;
+  rowGap?: number;
 };
 
 function getLatestUserMessageId(messages: ChatMessage[]) {
@@ -144,14 +145,17 @@ export function MessageTimeline({ isWorldSettled }: MessageTimelineProps) {
   const measureTimelineViewport = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
+    const rowGap = Number.parseFloat(getComputedStyle(container).rowGap);
     setTimelineViewport((current) => {
       const next = {
         scrollTop: container.scrollTop,
-        viewportHeight: container.clientHeight
+        viewportHeight: container.clientHeight,
+        rowGap: Number.isFinite(rowGap) ? rowGap : undefined
       };
       return (
         Math.abs(current.scrollTop - next.scrollTop) < 1
         && Math.abs(current.viewportHeight - next.viewportHeight) < 1
+        && current.rowGap === next.rowGap
       )
         ? current
         : next;
@@ -173,10 +177,7 @@ export function MessageTimeline({ isWorldSettled }: MessageTimelineProps) {
     if (!Number.isFinite(height) || height <= 0) return;
     const previousHeight = rowHeightsRef.current[messageId];
     if (previousHeight !== undefined && Math.abs(previousHeight - height) < 1) return;
-    rowHeightsRef.current = {
-      ...rowHeightsRef.current,
-      [messageId]: height
-    };
+    rowHeightsRef.current[messageId] = height;
     setRowMetricsVersion((version) => version + 1);
   }, []);
   const latestMessageId = messages[messages.length - 1]?.id ?? null;

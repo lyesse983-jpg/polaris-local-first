@@ -177,8 +177,10 @@ export function MenuMcpPage({
         server={null}
         timeoutSeconds={timeoutSeconds}
         onClose={() => setCreatingOpen(false)}
-        onSave={(patch) => {
-          onCreateServer(patch);
+        onSave={(patch, savedId) => {
+          if (!savedId) return onCreateServer(patch);
+          onUpdateServer(savedId, patch);
+          return savedId;
         }}
       />
 
@@ -190,6 +192,7 @@ export function MenuMcpPage({
         onSave={(patch) => {
           if (!editingServer) return;
           onUpdateServer(editingServer.id, patch);
+          return editingServer.id;
         }}
         onDelete={
           editingServer
