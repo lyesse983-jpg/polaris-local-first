@@ -8,7 +8,8 @@
 
 export {
   buildMcpSchemaToolName,
-  clearMcpToolCatalogCacheForTests,
+  invalidateMcpToolCatalogCache,
+  invalidateMcpToolCatalogCache as clearMcpToolCatalogCacheForTests,
   invokeMcpTool,
   resolveMcpToolCatalog
 } from './mcpRuntimeCatalog';

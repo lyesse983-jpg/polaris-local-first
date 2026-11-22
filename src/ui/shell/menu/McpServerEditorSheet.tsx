@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { beginMcpOAuthAuthorization, MCP_OAUTH_COMPLETED_EVENT, type McpOAuthAuthorizationRequest } from '../../../engines/mcp-auth';
+import { openMcpOAuthAuthorizationUrl } from '../../../app/shell/mcpOAuthBrowser';
+import { useRuntimeStore } from '../../../stores/runtimeStore';
 import { buildMcpHandle } from '../../../engines/mcpHandle';
 import { resolveMcpToolCatalog, type McpResolvedToolDefinition } from '../../../engines/mcpRuntime';
 import { useI18n } from '../../../i18n/useI18n';
@@ -10,7 +13,7 @@ type McpServerEditorSheetProps = {
   server: McpServerConfig | null;
   timeoutSeconds: number;
   onClose: () => void;
-  onSave: (patch: Omit<McpServerConfig, 'id' | 'handle'>) => void;
+  onSave: (patch: Omit<McpServerConfig, 'id' | 'handle'>, savedId?: string) => string | undefined;
   onDelete?: () => void;
 };
 
@@ -53,7 +56,11 @@ export function McpServerEditorSheet({
   onSave,
   onDelete
 }: McpServerEditorSheetProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const english = language === 'en-US';
+  const [savedId, setSavedId] = useState<string>();
+  const [authRequest, setAuthRequest] = useState<McpOAuthAuthorizationRequest>();
+  const [authorizing, setAuthorizing] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [transport, setTransport] = useState<McpServerTransport>('streamable-http');
@@ -65,6 +72,8 @@ export function McpServerEditorSheet({
 
   useEffect(() => {
     if (!open) return;
+    setSavedId(server?.id);
+    setAuthRequest(undefined);
     setName(server?.name ?? '');
     setDescription(server?.description ?? '');
     setTransport(server?.transport ?? 'streamable-http');
@@ -74,6 +83,23 @@ export function McpServerEditorSheet({
     setIsActive(server?.isActive ?? true);
     setTestState({ status: 'idle' });
   }, [open, server]);
+
+  useEffect(() => {
+    if (!open || !savedId) return;
+    function completed(event: Event) {
+      if ((event as CustomEvent).detail?.serverId !== savedId) return;
+      const current = useRuntimeStore.getState().mcpServers.find(item => item.id === savedId);
+      if (!current) return;
+      const updated = current.tools ?? [];
+      setTools(updated);
+      setAuthRequest(undefined);
+      setTestState({ status: 'success', message: english
+        ? `Authorized. Loaded ${updated.length} tools.`
+        : `已授权，已读取 ${updated.length} 个工具。` });
+    }
+    window.addEventListener(MCP_OAUTH_COMPLETED_EVENT, completed);
+    return () => window.removeEventListener(MCP_OAUTH_COMPLETED_EVENT, completed);
+  }, [open, savedId, english]);
 
   if (!open) return null;
 
@@ -94,7 +120,7 @@ export function McpServerEditorSheet({
       return;
     }
 
-    const serverId = server?.id ?? 'mcp-test-preview';
+    const serverId = savedId ?? server?.id ?? 'mcp-test-preview';
     const draftServer: McpServerConfig = {
       id: serverId,
       handle: buildMcpHandle({
@@ -113,14 +139,17 @@ export function McpServerEditorSheet({
     };
 
     setTestState({ status: 'testing' });
+    setAuthRequest(undefined);
     try {
       const result = await resolveMcpToolCatalog({
         servers: [draftServer],
         timeoutSeconds,
         retryDelaysMs: [],
+        useCachedOnFailure: false,
         includeDisabledTools: true
       });
       if (result.errors.length) {
+        setAuthRequest(result.authorizationRequests?.[0]);
         setTestState({ status: 'error', message: result.errors.join('\n') });
         return;
       }
@@ -143,7 +172,7 @@ export function McpServerEditorSheet({
     }
   };
 
-  const submit = () => {
+  const saveDraft = () => {
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
     if (!trimmedName) {
@@ -155,7 +184,7 @@ export function McpServerEditorSheet({
       return;
     }
 
-    onSave({
+    const id = onSave({
       name: trimmedName,
       description: description.trim(),
       transport,
@@ -163,8 +192,32 @@ export function McpServerEditorSheet({
       headers: normalizedHeaders(),
       tools,
       isActive
-    });
-    onClose();
+    }, savedId);
+    if (id) setSavedId(id);
+    return id;
+  };
+
+  const submit = () => {
+    if (saveDraft()) onClose();
+  };
+
+  const authorize = async () => {
+    if (authorizing || !authRequest || authRequest.serverUrl !== url.trim()) return;
+    const id = saveDraft();
+    if (!id) return;
+    setAuthorizing(true);
+    try {
+      const store = useRuntimeStore.getState();
+      const saved = store.mcpServers.find(item => item.id === id);
+      if (!saved) throw new Error(t('settings.mcp.testFailed'));
+      await store.persistToDb();
+      const { authorizationUrl } = await beginMcpOAuthAuthorization({ server: saved, challenge: authRequest.challenge });
+      await openMcpOAuthAuthorizationUrl(authorizationUrl);
+    } catch (error) {
+      setTestState({ status: 'error', message: error instanceof Error ? error.message : t('settings.mcp.testFailed') });
+    } finally {
+      setAuthorizing(false);
+    }
   };
 
   return (
@@ -251,6 +304,11 @@ export function McpServerEditorSheet({
             >
               {testState.status === 'testing' ? t('settings.mcp.testing') : t('settings.mcp.testConnection')}
             </button>
+            {authRequest && authRequest.serverUrl === url.trim() && (
+              <button type="button" className="mcp-btn primary" disabled={authorizing} onClick={authorize}>
+                {english ? 'Save and authorize' : '保存并授权'}
+              </button>
+            )}
             <p aria-live="polite">
               {testState.status === 'idle'
                 ? t('settings.mcp.testIdle')

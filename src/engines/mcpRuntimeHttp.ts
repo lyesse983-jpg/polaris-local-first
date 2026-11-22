@@ -7,6 +7,7 @@
 // that legacy transport lives separately.
 
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { withMcpOAuthHeader, McpHttpError, parseMcpAuthorizationChallenge } from './mcp-auth';
 import {
   createRpcId,
   ensureSuccessMessage,
@@ -136,7 +137,7 @@ async function parseHttpJsonRpcResponse(
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => '');
-    throw new Error(`${label} 失败：HTTP ${response.status}${errorText ? ` · ${errorText.trim()}` : ''}`);
+    throw new McpHttpError({message: `${label} 失败：HTTP ${response.status}`, status: response.status, responseBody: errorText, wwwAuthenticate: response.headers.get('WWW-Authenticate'), authorizationChallenge: parseMcpAuthorizationChallenge(response.headers.get('WWW-Authenticate'), errorText)});
   }
 
   if (response.status === 202) {
@@ -163,7 +164,8 @@ async function postStreamableJsonRpc(
   const timeoutId = globalThis.setTimeout(() => controller.abort(createTimeoutError(options.label, options.timeoutMs)), options.timeoutMs);
 
   try {
-    const headers = buildServerHeaders(options.server, {
+    const authorizedServer = await withMcpOAuthHeader(options.server, options.fetchImpl);
+    const headers = buildServerHeaders(authorizedServer, {
       'Content-Type': 'application/json',
       ...(options.protocolVersion ? { 'MCP-Protocol-Version': options.protocolVersion } : {}),
       ...(options.sessionId ? { 'Mcp-Session-Id': options.sessionId } : {})
@@ -229,7 +231,7 @@ export async function closeStreamableSession(options: McpTransportOptions & Stre
   try {
     await requestMcpHttp(options.endpoint, {
       method: 'DELETE',
-      headers: buildServerHeaders(options.server, {
+      headers: buildServerHeaders(await withMcpOAuthHeader(options.server, options.fetchImpl), {
         'MCP-Protocol-Version': options.protocolVersion,
         'Mcp-Session-Id': options.sessionId
       })

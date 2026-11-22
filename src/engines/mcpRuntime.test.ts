@@ -12,6 +12,7 @@ vi.mock('@capacitor/core', () => ({
 
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { clearMcpToolCatalogCacheForTests, invokeMcpTool, resolveMcpToolCatalog } from './mcpRuntime';
+import { writeMcpOAuthToken, deleteMcpOAuthToken } from './mcp-auth/secureStore';
 import type { McpServerConfig } from '../types/domain';
 
 function createServer(overrides: Partial<McpServerConfig> = {}): McpServerConfig {
@@ -71,6 +72,29 @@ describe('mcpRuntime', () => {
       throw new Error('Unexpected request');
     });
   }
+
+  it('opens authorization on an OB-style 401 and uses the saved token to list tools', async () => {
+    const server = createServer();
+    const authorized = catalogFetch();
+    const resourceMetadataUrl = 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp';
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer synthetic') {
+        return createJsonResponse({ error: 'Unauthorized', resource_metadata: resourceMetadataUrl }, {status: 401});
+      }
+      return authorized(input, init);
+    };
+    const args = {servers: [server], fetchImpl, retryDelaysMs: []};
+    expect((await resolveMcpToolCatalog(args)).authorizationRequests?.[0].challenge.resourceMetadataUrl).toBe(resourceMetadataUrl);
+    await writeMcpOAuthToken(server.id, {accessToken: 'synthetic', tokenType: 'Bearer', resource: server.url,
+      authorizationServer: 'https://auth.example', tokenEndpoint: 'https://auth.example/token', clientId: 'sample'});
+    try {
+      expect((await resolveMcpToolCatalog(args)).tools.map(tool => tool.toolName)).toEqual(['read_notes']);
+    } finally {
+      await deleteMcpOAuthToken(server.id);
+    }
+    expect((await resolveMcpToolCatalog(args)).tools).toEqual([]);
+    expect((await resolveMcpToolCatalog({...args, maxCacheAgeMs: 60000})).tools).toEqual([]);
+  });
 
   it('reuses a recent catalog but honors expiry, explicit refresh, credentials and tool visibility changes', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);

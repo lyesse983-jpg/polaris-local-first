@@ -145,6 +145,7 @@ export function normalizeMcpServer(
     transport: normalizeMcpTransport(input?.transport),
     url: input?.url?.trim() || '',
     headers: normalizeMcpHeaders(input?.headers),
+    ...(typeof input?.oauthClientId === 'string' && input.oauthClientId.trim() ? {oauthClientId: input.oauthClientId.trim()} : {}),
     tools: normalizeMcpTools(input?.tools),
     isActive: input?.isActive ?? true
   };

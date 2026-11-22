@@ -92,6 +92,7 @@ export interface McpServerConfig {
   transport: McpServerTransport;
   url: string;
   headers: McpServerHeader[];
+  oauthClientId?: string;
   tools?: McpServerToolConfig[];
   isActive: boolean;
 }

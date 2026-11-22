@@ -192,7 +192,11 @@ export function PersonaMcpSettingsPage({
         server={null}
         timeoutSeconds={mcpToolTimeoutSeconds}
         onClose={() => setCreatingOpen(false)}
-        onSave={(patch) => {
+        onSave={(patch, savedId) => {
+          if (savedId) {
+            onUpdateMcpServer(savedId, patch);
+            return savedId;
+          }
           const serverId = onCreateMcpServer(patch);
           onUpdatePersona({
             mcp: {
@@ -200,6 +204,7 @@ export function PersonaMcpSettingsPage({
               serverIds: Array.from(new Set([...selectedServerIds, serverId]))
             }
           });
+          return serverId;
         }}
       />
 
@@ -211,6 +216,7 @@ export function PersonaMcpSettingsPage({
         onSave={(patch) => {
           if (!editingServer) return;
           onUpdateMcpServer(editingServer.id, patch);
+          return editingServer.id;
         }}
       />
     </div>

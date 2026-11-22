@@ -8,6 +8,7 @@
 // re-exported from `mcpRuntime.ts`.
 
 import type { McpServerConfig, McpServerHeader } from '../types/domain';
+import { getMcpOAuthAuthorizationRequest, type McpOAuthAuthorizationRequest } from './mcp-auth';
 import { buildMcpHandle } from './mcpHandle';
 import {
   extractToolAttachmentContent,
@@ -51,6 +52,7 @@ export type McpResolvedToolDefinition = {
 export type McpToolCatalogResolution = {
   tools: McpResolvedToolDefinition[];
   errors: string[];
+  authorizationRequests?: McpOAuthAuthorizationRequest[];
 };
 
 type McpToolCatalogCacheEntry = {
@@ -72,7 +74,7 @@ export type McpToolCallResult =
     };
 
 const mcpToolCatalogCache = new Map<string, McpToolCatalogCacheEntry>();
-const catalogRequests = new Map<string, Promise<{ tools: McpResolvedToolDefinition[]; error: string | null }>>();
+const catalogRequests = new Map<string, Promise<{ tools: McpResolvedToolDefinition[]; error: string | null; authorizationRequest?: McpOAuthAuthorizationRequest }>>();
 let catalogCacheEpoch = 0;
 
 function normalizeToolNameFragment(value: string) {
@@ -348,6 +350,11 @@ async function discoverServerToolsWithRetry(args: {
       return { tools, error: null };
     } catch (error) {
       lastError = error;
+      const authorizationRequest = getMcpOAuthAuthorizationRequest(error, args.server);
+      if (authorizationRequest) {
+        if (epoch === catalogCacheEpoch) mcpToolCatalogCache.delete(cacheKey);
+        return { tools: [], error: `${args.server.name}：需要 OAuth 授权。`, authorizationRequest };
+      }
       const nextDelayMs = args.retryDelaysMs[attempt];
       if (nextDelayMs !== undefined) {
         await wait(nextDelayMs);
@@ -430,11 +437,12 @@ export async function resolveMcpToolCatalog(args: {
 
   return {
     tools: dedupeSchemaNames(results.flatMap((entry) => entry.tools)),
-    errors: results.flatMap((entry) => entry.error ? [entry.error] : [])
+    errors: results.flatMap((entry) => entry.error ? [entry.error] : []),
+    ...(results.some(entry => 'authorizationRequest' in entry && entry.authorizationRequest) ? {authorizationRequests: results.flatMap(entry => 'authorizationRequest' in entry && entry.authorizationRequest ? [entry.authorizationRequest] : [])} : {})
   };
 }
 
-export function clearMcpToolCatalogCacheForTests() {
+export function invalidateMcpToolCatalogCache() {
   catalogCacheEpoch += 1;
   mcpToolCatalogCache.clear();
   catalogRequests.clear();

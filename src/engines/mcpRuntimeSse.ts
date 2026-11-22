@@ -5,6 +5,7 @@
 // endpoint and correlated back by id. Owns the persistent connection and its pending
 // map; no catalog, no cache. The streamable HTTP transport lives separately.
 
+import { withMcpOAuthHeader, McpHttpError, parseMcpAuthorizationChallenge } from './mcp-auth';
 import {
   createRpcId,
   ensureSuccessMessage,
@@ -87,6 +88,7 @@ async function consumeSseStream(
 
 async function openLegacySseConnection(options: McpTransportOptions): Promise<LegacySseConnection> {
   const fetchImpl = getFetchImpl(options.fetchImpl);
+  const authorizedServer = await withMcpOAuthHeader(options.server, options.fetchImpl);
   const streamController = new AbortController();
   const endpointDeferred = createDeferred<string>();
   const pending = new Map<string, PendingSseResponse>();
@@ -94,7 +96,7 @@ async function openLegacySseConnection(options: McpTransportOptions): Promise<Le
   const response = await fetchImpl(options.server.url, {
     method: 'GET',
     headers: (() => {
-      const headers = buildServerHeaders(options.server, {
+      const headers = buildServerHeaders(authorizedServer, {
         Accept: 'text/event-stream'
       });
       return headers;
@@ -102,13 +104,17 @@ async function openLegacySseConnection(options: McpTransportOptions): Promise<Le
     signal: streamController.signal
   });
 
-  if (!response.ok || !response.body) {
-    throw new Error(`连接 MCP SSE 服务失败：HTTP ${response.status}`);
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new McpHttpError({message: `连接 MCP SSE 服务失败：HTTP ${response.status}`, status: response.status, responseBody: body, wwwAuthenticate: response.headers.get('WWW-Authenticate'), authorizationChallenge: parseMcpAuthorizationChallenge(response.headers.get('WWW-Authenticate'), body)});
   }
+  if (!response.body) throw new Error('MCP SSE 服务没有返回事件流。');
 
   void consumeSseStream(response.body, (eventName, data) => {
     if (eventName === 'endpoint') {
-      endpointDeferred.resolve(new URL(data.trim(), options.server.url).toString());
+      const endpoint = new URL(data.trim(), options.server.url);
+      if (endpoint.origin !== new URL(options.server.url).origin) throw new Error('MCP SSE 地址跨域，已停止发送授权凭据。');
+      endpointDeferred.resolve(endpoint.toString());
       return;
     }
     if (eventName !== 'message') return;
@@ -165,7 +171,7 @@ async function openLegacySseConnection(options: McpTransportOptions): Promise<Le
     try {
       const postResponse = await fetchImpl(endpoint, {
         method: 'POST',
-        headers: buildServerHeaders(options.server, {
+        headers: buildServerHeaders(authorizedServer, {
           'Content-Type': 'application/json'
         }),
         body: JSON.stringify(payload),

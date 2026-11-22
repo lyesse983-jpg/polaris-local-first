@@ -1,3 +1,4 @@
+import { useMcpOAuthCallbackRuntime } from '../../app/shell/useMcpOAuthCallbackRuntime';
 import { useEffect, useState } from 'react';
 import { useAndroidApkUpdateRuntime } from '../../app/android/useAndroidApkUpdateRuntime';
 import { useAutomaticConversationSummaryMemory } from '../../app/chat/useAutomaticConversationSummaryMemory';
@@ -48,6 +49,7 @@ export function useAppRuntime({
     persistentStoreLifecycle.startupThemeReady
     && persistentStoreLifecycle.startupStoresReady
   );
+  useMcpOAuthCallbackRuntime({enabled: backgroundRuntimeReady, setCommandStatus: chatRuntime.setCommandStatus});
   useIosKeyboardAccessoryBar();
   useViewportShellVars();
   useCompanionRuntime({ enabled: backgroundRuntimeReady });

@@ -41,6 +41,7 @@ jobs:
           src/app/chat/triggerConversationResolution.test.ts
           src/native/localTriggerNotifications.test.ts
           src/app/chat/heartbeatScheduling.test.ts
+          src/engines/mcp-auth
           src/engines/mcpRuntime.test.ts
           src/app/chat/chatReplyRuntime.test.ts
           src/app/chat/chatReplyFlow.test.ts
