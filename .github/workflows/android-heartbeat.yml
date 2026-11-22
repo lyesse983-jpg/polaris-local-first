@@ -55,6 +55,7 @@ jobs:
           src/ui/shell/menu/automationHeartbeatForm.test.ts
           src/engines/tool-protocol/heartbeatScheduleParser.test.ts
           src/ui/worlds/chat/message/MessageParagraphBubbles.test.tsx
+          src/ui/worlds/chat/timeline
       - name: Typecheck and build web assets
         run: npm run build
       - name: Sync Android plugins and assets
